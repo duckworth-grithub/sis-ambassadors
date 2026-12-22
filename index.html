@@ -41,12 +41,15 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
 .more{display:block;margin:14px auto 0;background:var(--track);border:0;border-radius:12px;padding:10px 18px;font-weight:700;color:var(--slate);cursor:pointer} .foot{font-size:12px;color:var(--slate);margin-top:18px;line-height:1.5}
 @media(max-width:900px){.grid3,.grid2,.srcrow{grid-template-columns:minmax(0,1fr)} .gen{grid-template-columns:minmax(0,1fr)} .link{flex-wrap:wrap} .link code{flex:1 1 100%} .link .btn{flex:1} .ml{grid-template-columns:minmax(0,1fr) auto} .ml .mt.ty,.ml .mt.dt{grid-column:1;font-size:12px} .ml .ac{grid-column:2;grid-row:1 / span 3;align-self:center} .hero{font-size:72px} .band{padding:22px 20px;border-radius:22px}
  .sr{grid-template-columns:minmax(0,1fr) auto;gap:2px 10px} .sr.h{display:none} .sr .nm{grid-column:1;white-space:normal} .sr .d{grid-column:1} .sr .c{display:none} .sr .e{grid-column:2;grid-row:1 / span 2;text-align:right;font-weight:700;align-self:center} .sr .g{display:none} .sr .stc{grid-column:1 / -1;margin-top:6px} .stsel{width:auto} .det{grid-template-columns:minmax(0,1fr);padding:14px} .det dl{grid-template-columns:120px minmax(0,1fr)}}
-.lock{max-width:420px;margin:12vh auto 0;padding:0 16px} .lock .card{padding:28px} .lock h1{margin-top:0} .lock input{width:100%;border:1px solid var(--rule);border-radius:12px;padding:12px;font:16px Helvetica,Arial,sans-serif;margin:14px 0 10px} .lock .btn{width:100%;min-height:44px} .lock .err{color:var(--red);font-size:13px;min-height:18px;margin-top:10px}
+.lock{max-width:420px;margin:12vh auto 0;padding:0 16px} .lock .card{padding:28px} .lock h1{margin-top:0} .lock input{width:100%;border:1px solid var(--rule);border-radius:12px;padding:12px;font:16px Helvetica,Arial,sans-serif;margin:14px 0 10px} .lock .opt{display:flex;align-items:center;gap:10px;font-size:14px;padding:6px 0;cursor:pointer} .lock .opt input{width:18px;height:18px;margin:0;padding:0;accent-color:var(--study);flex:none} .lock .btn{margin-top:12px;width:100%;min-height:44px} .lock .err{color:var(--red);font-size:13px;min-height:18px;margin-top:10px}
 [hidden]{display:none!important}
 </style></head><body>
 <header><div class="brand"><span>Screens</span> in Schools</div><button class="pill" id="lock" hidden>🔒 Lock</button></header>
 <form class="lock" id="gate"><div class="card"><h1 id="gateT">Student Ambassador</h1><p class="lead" id="gateP">Enter the passphrase Sadie sent you.</p>
- <input type="password" id="pass" aria-label="Passphrase" autocomplete="current-password" required><button class="btn" id="open">Open</button><div class="err" id="err" role="alert"></div></div></form>
+ <input type="password" id="pass" aria-label="Passphrase" autocomplete="current-password" autocapitalize="none" spellcheck="false" required>
+ <label class="opt"><input type="checkbox" id="see">Show passphrase</label>
+ <label class="opt"><input type="checkbox" id="keep" checked>Keep me logged in on this browser</label>
+ <button class="btn" id="open">Open</button><div class="err" id="err" role="alert"></div></div></form>
 <main id="app" hidden>
 <h1><span class="st"></span> Student Ambassador</h1>
 <p class="lead">Your goal: 1 to 2 student reports from as many <span class="st"></span> public middle and high schools as possible.</p>
@@ -100,8 +103,11 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
 // The encrypted files are rebuilt daily by the sis-dashboard repository's workflow and read from there.
 const DATA = "https://duckworth-grithub.github.io/sis-dashboard/ambassador/data/";
 const st = (location.search.slice(1).match(/^[a-z]{2}(?=$|[&=])/i) || [""])[0].toLowerCase(), PKEY = "sis-amb-pass-" + st;
-const store = { get: (k) => { try { return sessionStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (e) {} } };
-async function unlock(pass) {
+// "Keep me logged in" saves the passphrase in this browser (localStorage) until Lock is pressed; otherwise it lasts for the tab.
+const area = (k) => { try { return k ? localStorage : sessionStorage; } catch (e) { return null; } };
+const store = { get: () => { try { return area(true).getItem(PKEY) || area(false).getItem(PKEY); } catch (e) { return null; } }, clear: () => { try { area(true).removeItem(PKEY); area(false).removeItem(PKEY); } catch (e) {} }, save: (v, keep) => { store.clear(); try { area(keep).setItem(PKEY, v); } catch (e) {} } };
+const WRONG = "That passphrase did not open the page.";
+async function unlock(pass, keep) {
   if (!(window.crypto && crypto.subtle && window.DecompressionStream)) return "This browser is too old to open the page. Update it, or try another one.";
   let e;
   try { const r = await fetch(`${DATA}${st}.enc.json`, { cache: "no-store" }); if (r.status === 404) return "There is no page for this address yet. Check the link Sadie sent you."; if (!r.ok) throw 0; e = await r.json(); }
@@ -112,15 +118,21 @@ async function unlock(pass) {
     const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b(e.salt), iterations: e.iter, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
     const buf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b(e.iv) }, key, b(e.ct));
     var D = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
-  } catch (x) { return "That passphrase did not open the page."; }
-  store.set(PKEY, pass);
+  } catch (x) { return WRONG; }
+  if (keep !== undefined) store.save(pass, keep);
   document.getElementById("gate").hidden = true; document.getElementById("app").hidden = false; document.getElementById("lock").hidden = false;
   show(D); return "";
 }
-document.getElementById("lock").onclick = () => { store.set(PKEY, null); location.reload(); };
-document.getElementById("gate").onsubmit = async (ev) => { ev.preventDefault(); const b = document.getElementById("open"), er = document.getElementById("err"); b.disabled = true; b.textContent = "Opening…"; er.textContent = ""; er.textContent = await unlock(document.getElementById("pass").value); b.disabled = false; b.textContent = "Open"; };
-if (!st) { document.getElementById("gateP").textContent = "This address is missing its state. Use the full link Sadie sent you."; document.getElementById("pass").hidden = document.getElementById("open").hidden = true; }
-else if (store.get(PKEY)) unlock(store.get(PKEY)).then((m) => { if (m) { store.set(PKEY, null); document.getElementById("err").textContent = m; } });
+document.getElementById("lock").onclick = () => { store.clear(); location.reload(); };
+const G = (id) => document.getElementById(id), busy = (on) => { G("open").disabled = on; G("open").textContent = on ? "Opening…" : "Open"; };
+G("see").onchange = () => { G("pass").type = G("see").checked ? "text" : "password"; };
+G("gate").onsubmit = async (ev) => { ev.preventDefault(); busy(true); G("err").textContent = ""; G("err").textContent = await unlock(G("pass").value, G("keep").checked); busy(false); };
+if (!st) { G("gateP").textContent = "This address is missing its state. Use the full link Sadie sent you."; G("pass").hidden = G("open").hidden = true; document.querySelectorAll(".opt").forEach((x) => x.hidden = true); }
+else if (store.get()) {
+  G("pass").value = store.get(); busy(true);
+  // forget the saved passphrase only when it is wrong (it was changed), not when the connection failed
+  unlock(store.get()).then((m) => { busy(false); if (m) { if (m === WRONG) { store.clear(); G("pass").value = ""; } G("err").textContent = m === WRONG ? "Your saved passphrase no longer works. Enter the current one." : m; } });
+}
 
 function show(D) {
 document.title = `${D.state} Student Ambassador · Screens in Schools`;
