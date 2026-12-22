@@ -53,7 +53,7 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
 <main id="app" hidden>
 <h1><span class="st"></span> Student Ambassador</h1>
 <p class="lead">Your goal: 1 to 2 student reports from as many <span class="st"></span> public middle and high schools as possible.</p>
-<p class="note" style="margin:0 0 14px">Updated <span id="asof"></span>. Numbers refresh once a day.</p>
+<p class="note" style="margin:0 0 14px">Updated <span id="asof"></span>. Numbers refresh about every 30 minutes in the daytime and every 2 hours overnight.</p>
 <section class="band"><div class="kick"><span><span class="st"></span> middle and high schools with a student report</span></div>
  <div class="hero" id="hero"></div>
  <div class="ctx"><b id="ws"></b> of <b id="el"></b> schools</div>
@@ -100,7 +100,7 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
 "use strict";
 // This file holds no data. Each state's numbers and school list are in <st>.enc.json, encrypted by ambassador_build.py;
 // the passphrase opens them here in the browser and is never sent anywhere. Address: /?ca
-// The encrypted files are rebuilt daily by the sis-dashboard repository's workflow and read from there.
+// The encrypted files are refreshed on the dashboard's schedule by the sis-dashboard repository's workflow and read from there.
 const DATA = "https://duckworth-grithub.github.io/sis-dashboard/ambassador/data/";
 const st = (location.search.slice(1).match(/^[a-z]{2}(?=$|[&=])/i) || [""])[0].toLowerCase(), PKEY = "sis-amb-pass-" + st;
 // "Keep me logged in" saves the passphrase in this browser (localStorage) until Lock is pressed; otherwise it lasts for the tab.
@@ -138,7 +138,10 @@ function show(D) {
 document.title = `${D.state} Student Ambassador · Screens in Schools`;
 document.querySelectorAll(".st").forEach((x) => x.textContent = D.state);
 D.weeks_left = Math.max(0, Math.round((new Date(D.target + "T12:00:00Z") - new Date(D.as_of)) / 6048e4) / 10);
-D.as_of_label = new Date(D.as_of).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
+const stamp = (t) => new Date(t).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
+D.as_of_label = stamp(D.as_of);
+// a state's file is rewritten only when a number changes; checked.json says when the numbers were last looked at
+fetch(DATA + "checked.json", { cache: "no-store" }).then((r) => r.json()).then((c) => { if (new Date(c.checked) > new Date(D.as_of)) $("#asof").textContent = stamp(c.checked); }).catch(() => {});
 const $ = (s) => document.querySelector(s), fmt = (n) => Number(n).toLocaleString("en-US"), esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const un = D.schools.length;
 if (D.left_out) $("#lo").textContent = `Not listed or counted: ${fmt(D.left_out)} schools you can't realistically reach (juvenile justice, treatment programs, special education and alternative schools, fully virtual schools, adult schools, schools that stop at grade 6, and schools with fewer than 50 students).`;
