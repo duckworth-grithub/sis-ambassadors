@@ -65,7 +65,7 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
   <label>Short label<input id="gLabel" maxlength="40" placeholder="e.g. robotics league" autocomplete="off"></label>
  </div>
  <div class="link"><code id="lnk"></code><button class="btn" id="copy">Copy</button><button class="btn ghost" id="save">Save to my list</button></div>
- <div class="sub" id="gHint">Labels appear in the study's reports, so describe the group, never a person. No names, schools' student lists or contact details.</div>
+ <div class="sub" id="gHint">Copying a link also saves it to your list. The research team sees the links you make, and labels appear in the study's reports, so describe the group, never a person. No names, schools' student lists or contact details.</div>
  <div class="mine" id="mine"></div></div>
 <div class="grid3">
  <div class="card"><div class="title">Schools reached this week</div><div class="stat" id="rw"></div><div class="sub" id="rwS"></div></div>
@@ -103,9 +103,9 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
 // The encrypted files are refreshed on the dashboard's schedule by the sis-dashboard repository's workflow and read from there.
 const DATA = "https://duckworth-grithub.github.io/sis-dashboard/ambassador/data/";
 // Statuses and saved links are shared between browsers through this web app (sync/Code.gs), encrypted before they leave the page.
-// Empty = they stay in this browser only.
-const SYNC = "";
-const st = (location.search.slice(1).match(/^[a-z]{2}(?=$|[&=])/i) || [""])[0].toLowerCase(), PKEY = "sis-amb-pass-" + st;
+// Each state has its own Sheet and web app. A state with no address here keeps them in the browser only.
+const SYNCS = { ca: "", ga: "" };
+const st = (location.search.slice(1).match(/^[a-z]{2}(?=$|[&=])/i) || [""])[0].toLowerCase(), PKEY = "sis-amb-pass-" + st, SYNC = SYNCS[st] || "";
 // "Keep me logged in" saves the passphrase in this browser (localStorage) until Lock is pressed; otherwise it lasts for the tab.
 const area = (k) => { try { return k ? localStorage : sessionStorage; } catch (e) { return null; } };
 const store = { get: () => { try { return area(true).getItem(PKEY) || area(false).getItem(PKEY); } catch (e) { return null; } }, clear: () => { try { area(true).removeItem(PKEY); area(false).removeItem(PKEY); } catch (e) {} }, save: (v, keep) => { store.clear(); try { area(keep).setItem(PKEY, v); } catch (e) {} } };
@@ -164,7 +164,10 @@ const BASE = "https://screensinschools.org/", SRC = D.link.source, KEY = "sis-am
 const TYPES = { groupchat: "Group chat", club: "Club or team", social: "Social post or story", in_person: "In person or a flyer", email: "Email", friend: "Friend to friend", other: "Something else" };
 const slug = (t) => t.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
 const linkFor = (type, label) => { const u = new URLSearchParams({ utm_source: SRC }); if (type) u.set("utm_medium", type); if (slug(label)) u.set("utm_campaign", slug(label)); return BASE + "?" + u.toString(); };
-const copyTo = (txt, btn) => { navigator.clipboard && navigator.clipboard.writeText(txt); const o = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = o, 1400); };
+const copyTo = (txt, btn) => {
+  const o = btn.dataset.o || (btn.dataset.o = btn.textContent), done = (t) => { btn.textContent = t; setTimeout(() => btn.textContent = o, 1800); };
+  try { navigator.clipboard.writeText(txt).then(() => done("Copied"), () => done("Copy blocked")); } catch (e) { done("Copy blocked"); }
+};
 const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 // Every entry carries the time it was last changed (t), and a removed one stays as an empty entry, so two browsers can be merged.
 const STAT = { know: "I know someone here", asked: "Asked", waiting: "Waiting to hear back" }, SKEY = "sis-amb-status-" + D.st;
@@ -185,8 +188,8 @@ function drawGen() {
   document.querySelectorAll("#mine [data-x]").forEach((b) => b.onclick = () => { const x = mine[+b.dataset.x]; put("links", x.url, { url: x.url, x: 1 }); drawGen(); });
 }
 $("#gType").onchange = drawGen; $("#gLabel").oninput = drawGen;
-$("#copy").onclick = () => copyTo(cur(), $("#copy"));
-$("#save").onclick = () => { const url = cur(); if (mine.some((x) => x.url === url)) return; put("links", url, { label: $("#gLabel").value.trim(), type: $("#gType").value, url, date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) }); drawGen(); };
+const keepLink = () => { const url = cur(); if (mine.some((x) => x.url === url)) return; put("links", url, { label: $("#gLabel").value.trim(), type: $("#gType").value, url, date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) }); drawGen(); };
+$("#save").onclick = keepLink; $("#copy").onclick = () => { copyTo(cur(), $("#copy")); keepLink(); };   // a copied link is a made link, so it is listed and logged too
 drawGen();
 { const W = D.weekly, c = W[W.length - 1] || {}, p = W[W.length - 2]; $("#rw").textContent = fmt(c.new_schools || 0);
   $("#rwS").textContent = `${esc(D.state)} schools with their first student report since Monday${p ? ` · ${fmt(p.new_schools)} last week` : ""}`; }
@@ -299,6 +302,8 @@ async function sync() {
       if (order(all) !== order(far)) { const p = await call({ op: "put", rev: r.rev, data: await seal(JSON.parse(sent)) }); if (p.conflict) continue; }
       if (!again) break;
     }
+    const LK = "sis-amb-logged-" + D.st, logged = LS.get(LK, []), fresh = mine.filter((x) => !logged.includes(x.url)).slice(0, 200);   // the team's readable list of links
+    if (fresh.length) { await call({ op: "log", links: fresh.map((x) => ({ url: x.url, label: x.label, place: TYPES[x.type] || "" })) }); LS.set(LK, logged.concat(fresh.map((x) => x.url))); }
     say("Saved for every browser you log in on.");
   } catch (e) { say(e.message === "denied" ? "Saved in this browser only. Tell Sadie that syncing was refused." : "Saved in this browser. It will sync when the connection is back."); }
   running = false;
