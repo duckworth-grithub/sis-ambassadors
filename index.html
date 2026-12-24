@@ -102,13 +102,16 @@ table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px} th{font
 // the passphrase opens them here in the browser and is never sent anywhere. Address: /?ca
 // The encrypted files are refreshed on the dashboard's schedule by the sis-dashboard repository's workflow and read from there.
 const DATA = "https://duckworth-grithub.github.io/sis-dashboard/ambassador/data/";
+// Statuses and saved links are shared between browsers through this web app (sync/Code.gs), encrypted before they leave the page.
+// Empty = they stay in this browser only.
+const SYNC = "";
 const st = (location.search.slice(1).match(/^[a-z]{2}(?=$|[&=])/i) || [""])[0].toLowerCase(), PKEY = "sis-amb-pass-" + st;
 // "Keep me logged in" saves the passphrase in this browser (localStorage) until Lock is pressed; otherwise it lasts for the tab.
 const area = (k) => { try { return k ? localStorage : sessionStorage; } catch (e) { return null; } };
 const store = { get: () => { try { return area(true).getItem(PKEY) || area(false).getItem(PKEY); } catch (e) { return null; } }, clear: () => { try { area(true).removeItem(PKEY); area(false).removeItem(PKEY); } catch (e) {} }, save: (v, keep) => { store.clear(); try { area(keep).setItem(PKEY, v); } catch (e) {} } };
 const WRONG = "That passphrase did not open the page.";
 async function unlock(pass, keep) {
-  if (!(window.crypto && crypto.subtle && window.DecompressionStream)) return "This browser is too old to open the page. Update it, or try another one.";
+  if (!(window.crypto && crypto.subtle && window.DecompressionStream && window.CompressionStream)) return "This browser is too old to open the page. Update it, or try another one.";
   let e;
   try { const r = await fetch(`${DATA}${st}.enc.json`, { cache: "no-store" }); if (r.status === 404) return "There is no page for this address yet. Check the link Sadie sent you."; if (!r.ok) throw 0; e = await r.json(); }
   catch (x) { return "The page could not load. Check your connection and try again."; }
@@ -121,7 +124,7 @@ async function unlock(pass, keep) {
   } catch (x) { return WRONG; }
   if (keep !== undefined) store.save(pass, keep);
   document.getElementById("gate").hidden = true; document.getElementById("app").hidden = false; document.getElementById("lock").hidden = false;
-  show(D); return "";
+  show(D, pass, e.ct); return "";
 }
 document.getElementById("lock").onclick = () => { store.clear(); location.reload(); };
 const G = (id) => document.getElementById(id), busy = (on) => { G("open").disabled = on; G("open").textContent = on ? "Opening…" : "Open"; };
@@ -134,14 +137,23 @@ else if (store.get()) {
   unlock(store.get()).then((m) => { busy(false); if (m) { if (m === WRONG) { store.clear(); G("pass").value = ""; } G("err").textContent = m === WRONG ? "Your saved passphrase no longer works. Enter the current one." : m; } });
 }
 
-function show(D) {
+function show(D, pass, shownCt) {
 document.title = `${D.state} Student Ambassador · Screens in Schools`;
 document.querySelectorAll(".st").forEach((x) => x.textContent = D.state);
 D.weeks_left = Math.max(0, Math.round((new Date(D.target + "T12:00:00Z") - new Date(D.as_of)) / 6048e4) / 10);
 const stamp = (t) => new Date(t).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
 D.as_of_label = stamp(D.as_of);
-// a state's file is rewritten only when a number changes; checked.json says when the numbers were last looked at
-fetch(DATA + "checked.json", { cache: "no-store" }).then((r) => r.json()).then((c) => { if (new Date(c.checked) > new Date(D.as_of)) $("#asof").textContent = stamp(c.checked); }).catch(() => {});
+// ---- an open page keeps itself current. A state's file is rewritten only when a number changes; checked.json says when it was last looked at
+let touched = Date.now(); ["pointerdown", "keydown", "scroll"].forEach((n) => addEventListener(n, () => { touched = Date.now(); }, { passive: true }));
+async function refresh(back) {
+  try {
+    const c = await (await fetch(DATA + "checked.json", { cache: "no-store" })).json();
+    if (new Date(c.checked) > new Date(D.as_of)) $("#asof").textContent = stamp(c.checked);
+    const now = await (await fetch(`${DATA}${st}.enc.json`, { cache: "no-store" })).json();
+    // new numbers: reload, but never under someone's hands (just used the page, or mid-search)
+    if (now.ct !== shownCt && (back || Date.now() - touched > 60000) && !$("#q").value && !$("#gLabel").value) { if (SYNC) await sync(); try { sessionStorage.setItem("sis-amb-y", scrollY); } catch (e) {} location.reload(); }
+  } catch (e) {}
+}
 const $ = (s) => document.querySelector(s), fmt = (n) => Number(n).toLocaleString("en-US"), esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const un = D.schools.length;
 if (D.left_out) $("#lo").textContent = `Not listed or counted: ${fmt(D.left_out)} schools you can't realistically reach (juvenile justice, treatment programs, special education and alternative schools, fully virtual schools, adult schools, schools that stop at grade 6, and schools with fewer than 50 students).`;
@@ -153,17 +165,28 @@ const TYPES = { groupchat: "Group chat", club: "Club or team", social: "Social p
 const slug = (t) => t.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
 const linkFor = (type, label) => { const u = new URLSearchParams({ utm_source: SRC }); if (type) u.set("utm_medium", type); if (slug(label)) u.set("utm_campaign", slug(label)); return BASE + "?" + u.toString(); };
 const copyTo = (txt, btn) => { navigator.clipboard && navigator.clipboard.writeText(txt); const o = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = o, 1400); };
-let mine = []; try { mine = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) {}
+const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+// Every entry carries the time it was last changed (t), and a removed one stays as an empty entry, so two browsers can be merged.
+const STAT = { know: "I know someone here", asked: "Asked", waiting: "Waiting to hear back" }, SKEY = "sis-amb-status-" + D.st;
+const all = { marks: {}, links: {} };
+Object.entries(LS.get(SKEY, {})).forEach(([k, v]) => { all.marks[k] = { s: v.s, d: v.d, t: v.t || 1 }; });
+LS.get(KEY, []).forEach((x, i, a) => { all.links[x.url] = { ...x, t: x.t || a.length - i }; });
+let mine = [], marks = {};
+const views = () => { mine = Object.values(all.links).filter((x) => !x.x).sort((a, b) => b.t - a.t); marks = Object.fromEntries(Object.entries(all.marks).filter(([, v]) => v.s)); };
+const persist = () => { LS.set(SKEY, all.marks); LS.set(KEY, Object.values(all.links)); views(); };
+const put = (box, k, v) => { all[box][k] = { ...v, t: Math.max(Date.now(), ((all[box][k] || {}).t || 0) + 1) }; persist(); if (SYNC) { clearTimeout(put.w); put.w = setTimeout(sync, 700); } };
+let where = SYNC ? "Saving…" : "Saved in this browser.";
+views();
 const cur = () => linkFor($("#gType").value, $("#gLabel").value);
 function drawGen() {
   $("#lnk").textContent = cur();
-  $("#mine").innerHTML = mine.length ? `<div class="mh">My links · saved in this browser</div>` + mine.map((x, i) => `<div class="ml"><b>${esc(x.label || "(no label)")}</b><span class="mt ty">${esc(TYPES[x.type] || "No type")}</span><span class="mt dt">${esc(x.date)}</span><span class="ac"><button class="btn sm" data-c="${i}">Copy</button><button class="btn sm ghost" data-x="${i}">Remove</button></span></div>`).join("") : "";
+  $("#mine").innerHTML = mine.length ? `<div class="mh">My links </div>` + mine.map((x, i) => `<div class="ml"><b>${esc(x.label || "(no label)")}</b><span class="mt ty">${esc(TYPES[x.type] || "No type")}</span><span class="mt dt">${esc(x.date)}</span><span class="ac"><button class="btn sm" data-c="${i}">Copy</button><button class="btn sm ghost" data-x="${i}">Remove</button></span></div>`).join("") : "";
   document.querySelectorAll("#mine [data-c]").forEach((b) => b.onclick = () => copyTo(mine[+b.dataset.c].url, b));
-  document.querySelectorAll("#mine [data-x]").forEach((b) => b.onclick = () => { mine.splice(+b.dataset.x, 1); try { localStorage.setItem(KEY, JSON.stringify(mine)); } catch (e) {} drawGen(); });
+  document.querySelectorAll("#mine [data-x]").forEach((b) => b.onclick = () => { const x = mine[+b.dataset.x]; put("links", x.url, { url: x.url, x: 1 }); drawGen(); });
 }
 $("#gType").onchange = drawGen; $("#gLabel").oninput = drawGen;
 $("#copy").onclick = () => copyTo(cur(), $("#copy"));
-$("#save").onclick = () => { const url = cur(); if (mine.some((x) => x.url === url)) return; mine.unshift({ label: $("#gLabel").value.trim(), type: $("#gType").value, url, date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) }); try { localStorage.setItem(KEY, JSON.stringify(mine)); } catch (e) {} drawGen(); };
+$("#save").onclick = () => { const url = cur(); if (mine.some((x) => x.url === url)) return; put("links", url, { label: $("#gLabel").value.trim(), type: $("#gType").value, url, date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) }); drawGen(); };
 drawGen();
 { const W = D.weekly, c = W[W.length - 1] || {}, p = W[W.length - 2]; $("#rw").textContent = fmt(c.new_schools || 0);
   $("#rwS").textContent = `${esc(D.state)} schools with their first student report since Monday${p ? ` · ${fmt(p.new_schools)} last week` : ""}`; }
@@ -205,16 +228,13 @@ const topBy = (key) => { const c = {}; D.schools.forEach((x) => c[x[key]] = (c[x
 const bars = (el, rows) => { const m = rows.length ? rows[0][1] : 1; el.innerHTML = rows.map(([n, v]) => `<div class="rw"><span class="n">${esc(n)}</span><span class="t"><i style="width:${Math.round(100 * v / m)}%"></i></span><span class="v">${v}</span></div>`).join(""); };
 bars($("#dist"), topBy("d")); bars($("#city"), topBy("c"));
 let lvl = "", shown = 40, openId = null, mineOnly = false;
-// ---- the ambassador's own status per school: their to-do list and outreach log. Saved in this browser only.
-const STAT = { know: "I know someone here", asked: "Asked", waiting: "Waiting to hear back" }, SKEY = "sis-amb-status-" + D.st;
-let marks = {}; try { marks = JSON.parse(localStorage.getItem(SKEY) || "{}"); } catch (e) {}
-const saveMarks = () => { try { localStorage.setItem(SKEY, JSON.stringify(marks)); } catch (e) {} };
+// ---- the ambassador's own status per school: their to-do list and outreach log
 const stSel = (x) => { const v = (marks[x.id] || {}).s || ""; return `<select class="stsel" data-id="${x.id}" data-s="${v}" aria-label="My status for ${esc(x.n)}"><option value="">Not started</option>${Object.entries(STAT).map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("")}</select>`; };
 function drawMine() {
   const onList = new Set(D.schools.map((x) => x.id)), ids = Object.keys(marks), here = ids.filter((i) => onList.has(i)), gone = ids.length - here.length;
   const by = (k) => here.filter((i) => marks[i].s === k).length;
   $("#mfMine").textContent = `My schools${here.length ? ` (${here.length})` : ""}`;
-  $("#mysum").innerHTML = ids.length ? `You are working on <b>${fmt(here.length)}</b> ${here.length === 1 ? "school" : "schools"}: ${[["know", "know someone"], ["asked", "asked"], ["waiting", "waiting to hear back"]].map(([k, l]) => `<b>${by(k)}</b> ${l}`).join(" · ")}.${gone ? ` <b>${fmt(gone)}</b> you marked ${gone === 1 ? "has" : "have"} since been reached.` : ""} <span class="note">Saved in this browser.</span>` : "";
+  $("#mysum").innerHTML = ids.length ? `You are working on <b>${fmt(here.length)}</b> ${here.length === 1 ? "school" : "schools"}: ${[["know", "know someone"], ["asked", "asked"], ["waiting", "waiting to hear back"]].map(([k, l]) => `<b>${by(k)}</b> ${l}`).join(" · ")}.${gone ? ` <b>${fmt(gone)}</b> you marked ${gone === 1 ? "has" : "have"} since been reached.` : ""} <span class="note saved">${where}</span>` : "";
 }
 // ---- every NCES field we hold for a school, shown when its row is opened
 const pc = (a, b) => (a == null || !b) ? null : Math.round(100 * a / b);
@@ -238,12 +258,54 @@ function render() {
 }
 const seg = (id, set) => document.querySelectorAll(id + " button").forEach((b) => b.onclick = () => { document.querySelectorAll(id + " button").forEach((x) => x.classList.toggle("on", x === b)); set(b.dataset.v); shown = 40; render(); });
 seg("#lvl", (v) => lvl = v); seg("#mf", (v) => mineOnly = !!v);
-$("#rows").addEventListener("change", (ev) => { const el = ev.target.closest(".stsel"); if (!el) return; if (el.value) marks[el.dataset.id] = { s: el.value, d: new Date().toISOString().slice(0, 10) }; else delete marks[el.dataset.id]; saveMarks(); el.dataset.s = el.value; drawMine(); if (mineOnly) render(); });
+$("#rows").addEventListener("change", (ev) => { const el = ev.target.closest(".stsel"); if (!el) return; put("marks", el.dataset.id, { s: el.value, d: new Date().toISOString().slice(0, 10) }); el.dataset.s = el.value; drawMine(); if (mineOnly) render(); });
 drawMine();
 const toggle = (el) => { const y = el.getBoundingClientRect().top; openId = openId === el.dataset.id ? null : el.dataset.id; render(); const n = document.querySelector(`#rows .sr.row[data-id="${el.dataset.id}"]`); if (n) { window.scrollBy(0, n.getBoundingClientRect().top - y); n.focus({ preventScroll: true }); } };
 $("#rows").addEventListener("click", (ev) => { if (ev.target.closest(".det, .stc")) return; const el = ev.target.closest(".sr.row"); if (el) toggle(el); });
 $("#rows").addEventListener("keydown", (ev) => { const el = ev.target.closest(".sr.row"); if (el && ev.target === el && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); toggle(el); } });
 $("#q").oninput = () => { shown = 40; render(); }; $("#sort").onchange = render; $("#more").onclick = () => { shown += 80; render(); };
 render();
+
+// ---- the same statuses and links in every browser. The passphrase makes two things: a key that encrypts them here, and an access
+// token that tells the web app this browser may read and save them. The web app never sees the passphrase or the contents.
+let keys = null, running = false, again = false;
+const b64 = (u) => { let o = ""; for (let i = 0; i < u.length; i += 8192) o += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(o); }, un64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+const pipe = async (u, z) => new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(z)).arrayBuffer());
+async function getKeys() {
+  const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass.trim().normalize("NFKC")), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode("sis-ambassador-sync-v1-" + st), iterations: 600000, hash: "SHA-256" }, km, 512));
+  return { aes: await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]), token: [...bits.slice(32)].map((x) => x.toString(16).padStart(2, "0")).join("") };
+}
+async function seal(o) { const iv = crypto.getRandomValues(new Uint8Array(12)), z = await pipe(new TextEncoder().encode(JSON.stringify(o)), new CompressionStream("gzip")); return b64(iv) + "." + b64(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, keys.aes, z))); }
+async function unseal(t) { const [iv, ct] = t.split("."); return JSON.parse(new TextDecoder().decode(await pipe(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: un64(iv) }, keys.aes, un64(ct))), new DecompressionStream("gzip")))); }
+const call = async (q) => { const r = await (await fetch(SYNC, { method: "POST", body: JSON.stringify({ st, token: keys.token, ...q }) })).json(); if (r.error) throw new Error(r.error); return r; };   // a plain-text body, so the browser sends no preflight, which Apps Script cannot answer
+const order = (o) => JSON.stringify(["marks", "links"].map((b) => Object.keys(o[b]).sort().map((k) => [k, Object.entries(o[b][k]).sort()])));
+function merge(r) {      // the later change to each school or link wins
+  const before = order(all), fine = { marks: (k, v) => /^\d{12}$/.test(k) && (!v.s || STAT[v.s]), links: (k, v) => k.startsWith(BASE) && v.url === k };
+  for (const box of ["marks", "links"]) for (const [k, v] of Object.entries(r[box] || {})) { const o = all[box][k]; if (fine[box](k, v) && (!o || v.t > o.t || (v.t === o.t && JSON.stringify(v) > JSON.stringify(o)))) all[box][k] = v; }
+  return order(all) !== before;
+}
+const say = (t) => { where = t; document.querySelectorAll(".saved").forEach((x) => x.textContent = t); };
+async function sync() {
+  if (running) { again = true; return; }
+  running = true;
+  try {
+    keys = keys || await getKeys();
+    for (let n = 0; n < 6; n++) {
+      again = false;
+      const r = await call({ op: "get" }), far = r.data ? await unseal(r.data) : { marks: {}, links: {} };
+      if (merge(far)) { persist(); drawGen(); drawMine(); if (!(document.activeElement && document.activeElement.matches(".stsel"))) render(); }
+      const sent = JSON.stringify(all);
+      if (order(all) !== order(far)) { const p = await call({ op: "put", rev: r.rev, data: await seal(JSON.parse(sent)) }); if (p.conflict) continue; }
+      if (!again) break;
+    }
+    say("Saved for every browser you log in on.");
+  } catch (e) { say(e.message === "denied" ? "Saved in this browser only. Tell Sadie that syncing was refused." : "Saved in this browser. It will sync when the connection is back."); }
+  running = false;
+}
+if (SYNC) { sync(); setInterval(() => { if (!document.hidden) sync(); }, 120000); addEventListener("online", sync); }
+refresh(false); setInterval(() => { if (!document.hidden) refresh(false); }, 300000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (SYNC) sync(); refresh(true); } });
+try { const y = sessionStorage.getItem("sis-amb-y"); if (y != null) { sessionStorage.removeItem("sis-amb-y"); scrollTo(0, +y); } } catch (e) {}
 }
 </script></body></html>
