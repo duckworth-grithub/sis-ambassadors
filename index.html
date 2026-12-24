@@ -105,6 +105,9 @@ const DATA = "https://duckworth-grithub.github.io/sis-dashboard/ambassador/data/
 // Statuses and saved links are shared between browsers through this web app (sync/Code.gs), encrypted before they leave the page.
 // Each state has its own Sheet and web app. A state with no address here keeps them in the browser only.
 const SYNCS = { ca: "", ga: "" };
+// A state's Google Form that receives one entry for each link an ambassador makes, and feeds the team's Sheet. No script needed.
+// id: the long code in the form's public address (/forms/d/e/<id>/viewform); where, label and link: the form's entry numbers.
+const FORMS = {};
 const st = (location.search.slice(1).match(/^[a-z]{2}(?=$|[&=])/i) || [""])[0].toLowerCase(), PKEY = "sis-amb-pass-" + st, SYNC = SYNCS[st] || "";
 // "Keep me logged in" saves the passphrase in this browser (localStorage) until Lock is pressed; otherwise it lasts for the tab.
 const area = (k) => { try { return k ? localStorage : sessionStorage; } catch (e) { return null; } };
@@ -188,7 +191,7 @@ function drawGen() {
   document.querySelectorAll("#mine [data-x]").forEach((b) => b.onclick = () => { const x = mine[+b.dataset.x]; put("links", x.url, { url: x.url, x: 1 }); drawGen(); });
 }
 $("#gType").onchange = drawGen; $("#gLabel").oninput = drawGen;
-const keepLink = () => { const url = cur(); if (mine.some((x) => x.url === url)) return; put("links", url, { label: $("#gLabel").value.trim(), type: $("#gType").value, url, date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) }); drawGen(); };
+const keepLink = () => { const url = cur(); if (mine.some((x) => x.url === url)) return; put("links", url, { label: $("#gLabel").value.trim(), type: $("#gType").value, url, date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) }); drawGen(); logForm(); };
 $("#save").onclick = keepLink; $("#copy").onclick = () => { copyTo(cur(), $("#copy")); keepLink(); };   // a copied link is a made link, so it is listed and logged too
 drawGen();
 { const W = D.weekly, c = W[W.length - 1] || {}, p = W[W.length - 2]; $("#rw").textContent = fmt(c.new_schools || 0);
@@ -268,6 +271,23 @@ $("#rows").addEventListener("click", (ev) => { if (ev.target.closest(".det, .stc
 $("#rows").addEventListener("keydown", (ev) => { const el = ev.target.closest(".sr.row"); if (el && ev.target === el && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); toggle(el); } });
 $("#q").oninput = () => { shown = 40; render(); }; $("#sort").onchange = render; $("#more").onclick = () => { shown += 80; render(); };
 render();
+
+// ---- list each made link in the state's Google Form, once per browser. Google sends no readable reply to another site, so a link is
+// marked as sent when the request goes through, and tried again next time if the connection failed
+let sending = false;
+async function logForm() {
+  const f = FORMS[st], LK = "sis-amb-form-" + D.st;
+  if (!f || sending) return;
+  sending = true;
+  try {
+    for (let x; (x = mine.find((m) => !LS.get(LK, []).includes(m.url)));) {
+      await fetch(`https://docs.google.com/forms/d/e/${f.id}/formResponse`, { method: "POST", mode: "no-cors", body: new URLSearchParams({ ["entry." + f.where]: TYPES[x.type] || "Not given", ["entry." + f.label]: x.label || "(no label)", ["entry." + f.link]: x.url }) });
+      LS.set(LK, LS.get(LK, []).concat(x.url));
+    }
+  } catch (e) {}
+  sending = false;
+}
+logForm(); addEventListener("online", logForm);
 
 // ---- the same statuses and links in every browser. The passphrase makes two things: a key that encrypts them here, and an access
 // token that tells the web app this browser may read and save them. The web app never sees the passphrase or the contents.
